@@ -1,3 +1,5 @@
+import argparse
+import os
 import time
 from datetime import datetime
 import ccxt
@@ -5,6 +7,8 @@ import pandas as pd
 from config import (
     BASE_CURRENCY,
     BINANCE_API_KEY,
+    BINANCE_PUBLIC_DATA_API,
+    BINANCE_PUBLIC_DATA_URL,
     BINANCE_SECRET,
     BINANCE_TESTNET,
     BRL_PER_TRADE,
@@ -39,15 +43,26 @@ logger = get_logger("main")
 def create_exchange():
     """
     Inicializa a conexão com a Binance e carrega metadados de mercado.
+    Em modo somente leitura / paper trading (`TRADING_ENABLED=False`), usa o endpoint
+    público oficial de dados de mercado (`data-api.binance.vision`) quando habilitado.
     """
-    exchange = ccxt.binance({
-        'apiKey': BINANCE_API_KEY,
-        'secret': BINANCE_SECRET,
-        'enableRateLimit': True
-    })
+    use_public_data = (not TRADING_ENABLED) and BINANCE_PUBLIC_DATA_API
 
-    # Habilitar modo TestNet (Sandbox) se configurado
-    if BINANCE_TESTNET:
+    config_dict = {'enableRateLimit': True}
+    if not use_public_data:
+        config_dict['apiKey'] = BINANCE_API_KEY
+        config_dict['secret'] = BINANCE_SECRET
+
+    exchange = ccxt.binance(config_dict)
+
+    if use_public_data:
+        if hasattr(exchange, "urls") and isinstance(exchange.urls.get("api"), dict):
+            exchange.urls["api"]["public"] = BINANCE_PUBLIC_DATA_URL
+            exchange.urls["api"]["sapi"] = BINANCE_PUBLIC_DATA_URL
+        if hasattr(exchange, "options") and isinstance(exchange.options, dict):
+            exchange.options["fetchMarkets"] = ["spot"]
+        logger.info("Usando API pública de dados da Binance (%s)", BINANCE_PUBLIC_DATA_URL)
+    elif BINANCE_TESTNET:
         exchange.set_sandbox_mode(True)
         logger.warning("OPERANDO EM MODO TESTNET (SANDBOX)")
 
@@ -269,6 +284,15 @@ def process_symbol(exchange, positions, symbol, positions_file=POSITIONS_FILE):
                 )
                 logger.info(msg_paper)
                 send_telegram_alert(msg_paper)
+        else:
+            last_close = float(df['close'].iloc[-2]) if df is not None and len(df) >= 2 else None
+            if last_close is not None:
+                logger.info(
+                    "Sem sinal em %s | último fechamento (%s): R$ %.2f",
+                    symbol,
+                    candle_id or TIMEFRAME,
+                    last_close,
+                )
 
     # 2. Lógica de Monitoramento e Saída (Stop Loss e Take Profit)
     else:
@@ -282,8 +306,8 @@ def process_symbol(exchange, positions, symbol, positions_file=POSITIONS_FILE):
             return
 
         profit_pct = (current_price - entry_price) / entry_price
-        logger.debug(
-            "Monitorando %s (paper=%s): entrada=%.2f, atual=%.2f, P/L=%.2f%%",
+        logger.info(
+            "Monitorando %s (paper=%s): entrada=R$ %.2f, atual=R$ %.2f, P/L=%.2f%%",
             symbol,
             position.get('paper', False),
             entry_price,
@@ -316,27 +340,58 @@ def process_symbol(exchange, positions, symbol, positions_file=POSITIONS_FILE):
             )
 
 
-def main():
+def run_cycle(exchange, positions, positions_file=POSITIONS_FILE):
+    """
+    Executa um ciclo completo de verificação em todos os símbolos monitorados.
+    """
+    for symbol in list(positions.keys()):
+        try:
+            process_symbol(exchange, positions, symbol, positions_file=positions_file)
+        except Exception as e:
+            logger.exception("Erro ao processar %s: %s", symbol, e)
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Bottrader - Robô de monitoramento e trading de criptomoedas.")
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="Executa apenas um ciclo de verificação e encerra (ideal para GitHub Actions / cron).",
+    )
+    parser.add_argument(
+        "--no-antigravity",
+        action="store_true",
+        help="Não abre o easter egg do navegador (import antigravity).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
     setup_logging()
-    import antigravity  # noqa: F401
+
+    is_headless = args.once or args.no_antigravity or bool(os.getenv("CI"))
+    if not is_headless:
+        import antigravity  # noqa: F401
 
     binance = create_exchange()
     positions = load_positions(SYMBOLS, filepath=POSITIONS_FILE)
 
     mode_desc = "TRADING REAL/TESTNET" if TRADING_ENABLED else ("PAPER TRADING (SIMULAÇÃO)" if PAPER_TRADING else "SOMENTE ALERTAS")
     logger.info("--- Bottrader Iniciado (Modo %s | %s) ---", BASE_CURRENCY, mode_desc)
-    logger.info("Símbolos: %s | Estratégia: %s", SYMBOLS, SIGNAL_MODE)
+    logger.info("Símbolos: %s | Estratégia: %s | Timeframe: %s", SYMBOLS, SIGNAL_MODE, TIMEFRAME)
     logger.info("Stop Loss: %.1f%% | Take Profit: %.1f%%", STOP_LOSS_PCT * 100, TAKE_PROFIT_PCT * 100)
     logger.info("Arquivo de posições: %s", POSITIONS_FILE)
 
+    if args.once:
+        run_cycle(binance, positions, positions_file=POSITIONS_FILE)
+        save_positions(positions, filepath=POSITIONS_FILE)
+        logger.info("Ciclo único (--once) concluído com sucesso.")
+        return
+
     try:
         while True:
-            for symbol in list(positions.keys()):
-                try:
-                    process_symbol(binance, positions, symbol, positions_file=POSITIONS_FILE)
-                except Exception as e:
-                    logger.exception("Erro ao processar %s: %s", symbol, e)
-
+            run_cycle(binance, positions, positions_file=POSITIONS_FILE)
             time.sleep(60)
     except KeyboardInterrupt:
         logger.info("Bottrader encerrado pelo usuário (KeyboardInterrupt).")

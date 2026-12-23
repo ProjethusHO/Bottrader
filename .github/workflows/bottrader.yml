@@ -1,0 +1,67 @@
+name: Bottrader Cloud Runner (Free)
+
+on:
+  schedule:
+    # Executa automaticamente a cada 15 minutos na nuvem (100% gratuito em repositório público)
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bottrader-cloud-runner
+  cancel-in-progress: false
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Restore persisted positions state
+        uses: actions/cache/restore@v4
+        with:
+          path: positions.json
+          key: bottrader-state-${{ github.run_id }}
+          restore-keys: |
+            bottrader-state-
+
+      - name: Run Bottrader single cycle
+        env:
+          TRADING_ENABLED: 'false'
+          PAPER_TRADING: 'true'
+          BINANCE_PUBLIC_DATA_API: 'true'
+          SIGNAL_MODE: 'ANY'
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python main.py --once
+
+      - name: Save updated positions state
+        if: always() && hashFiles('positions.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: positions.json
+          key: bottrader-state-${{ github.run_id }}
+
+      - name: Upload execution log and positions snapshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bottrader-run-${{ github.run_number }}
+          path: |
+            bottrader.log
+            positions.json
+          retention-days: 7
+          if-no-files-found: ignore

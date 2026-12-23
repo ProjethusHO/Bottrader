@@ -102,15 +102,29 @@ Para facilitar o uso no Windows, utilize o arquivo `iniciar_bot.bat` após criar
 1.  Dê um clique duplo em `iniciar_bot.bat`.
 2.  O navegador abrirá uma tirinha do Python (via `antigravity`) e o robô começará a monitorar o mercado no terminal.
 
+## Execução na Nuvem (100% Gratuito via GitHub Actions)
+
+O repositório inclui o workflow `.github/workflows/bottrader.yml`, que executa `python main.py --once` automaticamente na nuvem a cada **15 minutos** (e também manualmente via aba **Actions → Bottrader Cloud Runner (Free) → Run workflow**):
+
+*   Usa a API pública oficial de dados de mercado da Binance (`data-api.binance.vision`), funcionando sem bloqueio geográfico (`HTTP 451`) em modo **Paper Trading** + alertas.
+*   Persiste o arquivo `positions.json` entre execuções via cache do GitHub Actions e salva `bottrader.log` / `positions.json` como artefatos por 7 dias.
+*   Para receber alertas no Telegram, adicione os segredos `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` em **Settings > Secrets and variables > Actions**.
+
 ## Execução Manual
 
-Para iniciar o Bottrader manualmente, execute o script `main.py`:
+Para iniciar o Bottrader manualmente em loop contínuo, execute:
 
 ```bash
 python main.py
 ```
 
-O robô roda em loop contínuo a cada 60 segundos avaliando velas **fechadas** (`iloc[-2]`) para evitar falsos rompimentos e spam de alertas no Telegram.
+Para executar apenas um ciclo de verificação (modo serverless/cron):
+
+```bash
+python main.py --once
+```
+
+O robô avalia velas **fechadas** (`iloc[-2]`) para evitar falsos rompimentos e spam de alertas no Telegram.
 
 ### Modos de Operação (`config.py`)
 

@@ -143,6 +143,35 @@ class TestTradingAndBotFlow(unittest.TestCase):
             self.assertEqual(main.evaluate_buy_signal(self.rbr_df, "RBR"), (True, ["RBR"]))
             self.assertEqual(main.evaluate_buy_signal(self.rbr_df, "BOS"), (False, []))
 
+    def test_parse_args_once_flag(self):
+        args = main.parse_args(["--once", "--no-antigravity"])
+        self.assertTrue(args.once)
+        self.assertTrue(args.no_antigravity)
+
+    def test_create_exchange_uses_public_data_api_when_trading_disabled(self):
+        class StubBinance:
+            def __init__(self, cfg):
+                self.cfg = cfg
+                self.urls = {"api": {"public": "https://api.binance.com/api/v3", "sapi": "https://api.binance.com/sapi/v1"}}
+                self.options = {}
+                self.sandbox = False
+
+            def set_sandbox_mode(self, flag):
+                self.sandbox = flag
+
+            def load_markets(self):
+                return {}
+
+        with (
+            patch.object(main.ccxt, "binance", side_effect=StubBinance),
+            patch.object(main, "TRADING_ENABLED", False),
+            patch.object(main, "BINANCE_PUBLIC_DATA_API", True),
+        ):
+            ex = main.create_exchange()
+            self.assertEqual(ex.urls["api"]["public"], main.BINANCE_PUBLIC_DATA_URL)
+            self.assertFalse(ex.sandbox)
+            self.assertNotIn("apiKey", ex.cfg)
+
 
 if __name__ == "__main__":
     unittest.main()
