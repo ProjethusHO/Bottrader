@@ -1,0 +1,26 @@
+# Python bytecode e caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Variáveis de ambiente e segredos
+.env
+.env.*
+!.env.example
+
+# Ambientes virtuais
+venv/
+.venv/
+env/
+
+# Logs, estado em execução e arquivos temporários
+*.log
+*.log.*
+positions.json
+*.tmp
+
+# IDEs / Sistema
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

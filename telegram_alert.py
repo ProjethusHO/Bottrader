@@ -1,17 +1,25 @@
 import requests
+from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_TIMEOUT
+from logger import get_logger
 
-TELEGRAM_BOT_TOKEN = '8595368042:AAFYIXmueIH5HtxnIEdj_FkUI0us5BnGGdU'
-TELEGRAM_CHAT_ID = '772210684'
+logger = get_logger("telegram")
+
 
 def send_telegram_alert(message):
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        logger.warning("TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID não configurados. Alerta não enviado.")
+        return False
+
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {
         'chat_id': TELEGRAM_CHAT_ID,
         'text': message
     }
     try:
-        response = requests.post(url, json=payload)
+        response = requests.post(url, json=payload, timeout=TELEGRAM_TIMEOUT)
         response.raise_for_status()  # Raise an exception for HTTP errors
-        print("Alerta do Telegram enviado com sucesso!")
+        logger.info("Alerta do Telegram enviado com sucesso.")
+        return True
     except requests.exceptions.RequestException as e:
-        print(f"Erro ao enviar alerta do Telegram: {e}")
+        logger.error("Erro ao enviar alerta do Telegram: %s", e)
+        return False

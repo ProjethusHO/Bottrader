@@ -15,34 +15,54 @@ Este repositório contém o código-fonte de um robô de trading automatizado, d
 Bottrader/
 ├── main.py
 ├── config.py
+├── trading.py
+├── storage.py
+├── logger.py
 ├── patterns.py
 ├── bos.py
 ├── telegram_alert.py
+├── iniciar_bot.bat
+├── .env.example
+├── .gitignore
 └── requirements.txt
 ```
 
-*   `main.py`: O script principal que orquestra a coleta de dados, detecção de padrões e envio de alertas.
-*   `config.py`: Contém as chaves de API da Binance, símbolos de trading e o timeframe.
+*   `main.py`: O script principal que orquestra a coleta de dados, detecção de padrões, execução de ordens e envio de alertas.
+*   `config.py`: Carrega variáveis de ambiente (`.env`) e centraliza parâmetros de mercado, estratégia e operação.
+*   `trading.py`: Módulo responsável pela execução de ordens com validação de precisão/limites, cálculo de preço executado e saldo líquido na Binance.
+*   `storage.py`: Persistência atômica das posições abertas em JSON (`positions.json`) para recuperação após reinícios.
+*   `logger.py`: Logging estruturado para console e arquivo rotativo (`bottrader.log`).
 *   `patterns.py`: Módulo com a lógica para detecção de padrões técnicos (RBR).
 *   `bos.py`: Módulo com a lógica para detecção de Break of Structure (BoS).
-*   `telegram_alert.py`: Módulo responsável por enviar mensagens para o Telegram.
+*   `telegram_alert.py`: Módulo responsável por enviar mensagens para o Telegram com timeout configurável.
+*   `iniciar_bot.bat`: Script auxiliar para iniciar o bot no Windows.
+*   `.env.example`: Modelo de variáveis de ambiente para credenciais da Binance e do Telegram.
 *   `requirements.txt`: Lista de dependências Python necessárias para o projeto.
 
-## Configuração Segura (GitHub Secrets)
+## Configuração Segura (`.env` e GitHub Secrets)
 
-Por motivos de segurança, o **Bottrader** está configurado para ler suas chaves da Binance de **variáveis de ambiente**. 
+Por motivos de segurança, o **Bottrader** lê suas credenciais da Binance e do Telegram de **variáveis de ambiente** (com suporte automático a arquivo `.env` via `python-dotenv`).
 
 ### No Ambiente Local (Desenvolvimento)
-Você pode exportar as chaves no seu terminal antes de rodar o bot:
-```bash
-export BINANCE_API_KEY='sua_chave_aqui'
-export BINANCE_SECRET='seu_secret_aqui'
-```
+1. Copie o arquivo de exemplo `.env.example` para `.env`:
+   ```bash
+   cp .env.example .env
+   ```
+   *(No Windows: `copy .env.example .env`)*
+2. Edite o arquivo `.env` (que é ignorado pelo Git) com suas credenciais:
+   ```env
+   BINANCE_API_KEY=sua_chave_aqui
+   BINANCE_SECRET=seu_secret_aqui
+   TELEGRAM_BOT_TOKEN=seu_bot_token_telegram
+   TELEGRAM_CHAT_ID=seu_chat_id_telegram
+   ```
 
 ### No GitHub (Produção/CI)
 Vá em **Settings > Secrets and variables > Actions** e adicione:
 - `BINANCE_API_KEY`
 - `BINANCE_SECRET`
+- `TELEGRAM_BOT_TOKEN`
+- `TELEGRAM_CHAT_ID`
 
 ## Modo TestNet (Sandbox)
 O bot está configurado por padrão para rodar no modo **TestNet (Sandbox)** da Binance. Isso permite testar a estratégia sem usar dinheiro real.
@@ -71,17 +91,13 @@ BINANCE_TESTNET = False
     SYMBOLS = ['BTC/BRL', 'ETH/BRL']
     ```
 
-4.  **Configurar `telegram_alert.py`**:
-    Abra o arquivo `telegram_alert.py` e preencha o token do seu bot do Telegram e o ID do chat.
-    ```python
-    TELEGRAM_BOT_TOKEN = 'SEU_BOT_TOKEN_TELEGRAM'
-    TELEGRAM_CHAT_ID = 'SEU_CHAT_ID_TELEGRAM'
-    ```
-    Para obter o `TELEGRAM_BOT_TOKEN`, você pode conversar com o BotFather no Telegram. Para obter o `TELEGRAM_CHAT_ID`, você pode usar o bot `@get_id_bot`.
+4.  **Configurar credenciais no `.env`**:
+    Crie o arquivo `.env` a partir de `.env.example` e preencha as chaves da Binance e do Telegram.
+    Para obter o `TELEGRAM_BOT_TOKEN`, converse com o BotFather no Telegram. Para obter o `TELEGRAM_CHAT_ID`, utilize o bot `@get_id_bot`.
 
 ## Execução no Windows (Recomendado)
 
-Para facilitar o uso no Windows, utilize o arquivo `iniciar_bot.bat`. Ele configura as chaves de API do TestNet automaticamente e inicia o robô.
+Para facilitar o uso no Windows, utilize o arquivo `iniciar_bot.bat` após criar e preencher o seu arquivo `.env`.
 
 1.  Dê um clique duplo em `iniciar_bot.bat`.
 2.  O navegador abrirá uma tirinha do Python (via `antigravity`) e o robô começará a monitorar o mercado no terminal.
@@ -94,7 +110,22 @@ Para iniciar o Bottrader manualmente, execute o script `main.py`:
 python main.py
 ```
 
-O robô irá rodar em um loop contínuo, verificando os padrões a cada 60 segundos e enviando alertas para o Telegram quando um padrão for detectado.
+O robô roda em loop contínuo a cada 60 segundos avaliando velas **fechadas** (`iloc[-2]`) para evitar falsos rompimentos e spam de alertas no Telegram.
+
+### Modos de Operação (`config.py`)
+
+*   **Paper Trading (Simulação — padrão)**: `TRADING_ENABLED = False` e `PAPER_TRADING = True`. Simula abertura/fechamento de posições com taxa (`PAPER_FEE_PCT`), Stop Loss e Take Profit sem enviar ordens reais à Binance.
+*   **Somente Alertas**: `TRADING_ENABLED = False` e `PAPER_TRADING = False`. Envia no máximo um alerta por vela fechada com sinal.
+*   **Trading Real / TestNet**: `TRADING_ENABLED = True` (use `BINANCE_TESTNET = True` para Sandbox antes de operar em produção).
+*   **Confluência de Sinais (`SIGNAL_MODE`)**: `ANY` (`RBR` ou `BoS`), `BOTH` (`RBR` e `BoS`), `RBR` ou `BOS`.
+
+## Testes Unitários
+
+Para executar a suíte de testes unitários (estratégia RBR/BoS, anti-spam, paper trading, persistência e execução de ordens):
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ## Contribuição
 

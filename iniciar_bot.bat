@@ -1,18 +1,22 @@
 @echo off
 TITLE Bottrader - @traderskybot
 echo ==========================================
-echo    INICIANDO BOTTRADER (TESTNET)
+echo    INICIANDO BOTTRADER
 echo ==========================================
 
-:: Configurando as chaves de API (Ambiente de Teste)
-set BINANCE_API_KEY=TUHS2uC4AJAifVt57csTNhb7StM8Akp94vYOggTlKAAR8fZ1TQllRx1i1OM5YT2N
-set BINANCE_SECRET=c7mmMs9YUdYNZymHbzf0ngLQXGbLvfP1y42EbrlAcbMR4BrFuUHnHUixSait1L93
+:: Verificando se o arquivo .env existe
+if not exist ".env" (
+    echo [AVISO] Arquivo .env nao encontrado.
+    echo Copie .env.example para .env e preencha suas chaves da Binance e do Telegram.
+    echo Exemplo: copy .env.example .env
+    echo.
+)
 
-:: Verificando se as dependências estão instaladas
+:: Verificando se as dependencias estao instaladas
 echo Verificando dependencias...
 pip install -r requirements.txt
 
-:: Iniciando o robô
+:: Iniciando o robo
 echo.
 echo O robo sera iniciado agora. Fique atento ao Telegram!
 python main.py

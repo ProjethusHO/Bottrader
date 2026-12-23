@@ -1,103 +1,346 @@
+import time
+from datetime import datetime
 import ccxt
 import pandas as pd
-import time
-import antigravity
-from datetime import datetime
-from .config import *
-from .patterns import is_rbr
-from .bos import detect_bos
-from .telegram_alert import send_telegram_alert
-from .trading import create_market_order, get_balance, calculate_amount, get_current_price
+from config import (
+    BASE_CURRENCY,
+    BINANCE_API_KEY,
+    BINANCE_SECRET,
+    BINANCE_TESTNET,
+    BRL_PER_TRADE,
+    PAPER_FEE_PCT,
+    PAPER_TRADING,
+    POSITIONS_FILE,
+    SIGNAL_MODE,
+    STOP_LOSS_PCT,
+    SYMBOLS,
+    TAKE_PROFIT_PCT,
+    TIMEFRAME,
+    TRADING_ENABLED,
+)
+from bos import detect_bos
+from logger import get_logger, setup_logging
+from patterns import is_rbr
+from storage import default_position, load_positions, save_positions
+from telegram_alert import send_telegram_alert
+from trading import (
+    calculate_amount,
+    create_market_order,
+    get_balance,
+    get_current_price,
+    get_executed_amount,
+    get_executed_price,
+    get_sellable_amount,
+)
 
-# Inicialização da Binance
-binance = ccxt.binance({
-    'apiKey': BINANCE_API_KEY,
-    'secret': BINANCE_SECRET,
-    'enableRateLimit': True
-})
+logger = get_logger("main")
 
-# Habilitar modo TestNet (Sandbox) se configurado
-if BINANCE_TESTNET:
-    binance.set_sandbox_mode(True)
-    print("--- ATENÇÃO: OPERANDO EM MODO TESTNET (SANDBOX) ---")
 
-def get_ohlcv(symbol):
+def create_exchange():
+    """
+    Inicializa a conexão com a Binance e carrega metadados de mercado.
+    """
+    exchange = ccxt.binance({
+        'apiKey': BINANCE_API_KEY,
+        'secret': BINANCE_SECRET,
+        'enableRateLimit': True
+    })
+
+    # Habilitar modo TestNet (Sandbox) se configurado
+    if BINANCE_TESTNET:
+        exchange.set_sandbox_mode(True)
+        logger.warning("OPERANDO EM MODO TESTNET (SANDBOX)")
+
+    try:
+        if hasattr(exchange, "load_markets"):
+            exchange.load_markets()
+    except Exception as e:
+        logger.warning("Não foi possível carregar mercados na inicialização: %s", e)
+
+    return exchange
+
+
+def get_ohlcv(exchange, symbol):
     """
     Busca as velas de preço da Binance.
     """
-    candles = binance.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=50)
-    df = pd.DataFrame(candles, columns=['timestamp','open','high','low','close','volume'])
+    candles = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=50)
+    df = pd.DataFrame(candles, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
     df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
     return df
 
-# Estado das posições: symbol -> { 'active': bool, 'entry_price': float, 'amount': float }
-positions = {symbol: {'active': False, 'entry_price': 0.0, 'amount': 0.0} for symbol in SYMBOLS}
 
-print(f"--- Bottrader Iniciado (Modo {BASE_CURRENCY}) ---")
-print(f"Modo Trading Habilitado: {TRADING_ENABLED}")
-print(f"Símbolos: {SYMBOLS}")
-print(f"Stop Loss: {STOP_LOSS_PCT * 100}% | Take Profit: {TAKE_PROFIT_PCT * 100}%")
+def get_last_closed_candle_id(df):
+    """
+    Retorna um identificador estável da última vela fechada (`iloc[-2]`) para evitar alertas duplicados.
+    """
+    if df is None or len(df) < 2:
+        return None
+    try:
+        return str(df['timestamp'].iloc[-2])
+    except Exception:
+        return None
 
-while True:
-    for symbol in SYMBOLS:
-        try:
-            # 1. Lógica de Compra (Se não houver posição aberta para este símbolo)
-            if not positions[symbol]['active']:
-                df = get_ohlcv(symbol)
-                if is_rbr(df) or detect_bos(df):
-                    msg = f"🔍 Sinal de COMPRA detectado em {symbol} ({TIMEFRAME}) - {datetime.now()}"
-                    print(msg)
-                    send_telegram_alert(msg)
-                    
-                    if TRADING_ENABLED:
-                        # Verificar saldo na moeda base (BRL)
-                        base_balance = get_balance(binance, BASE_CURRENCY)
-                        if base_balance >= BRL_PER_TRADE:
-                            amount_to_buy = calculate_amount(binance, symbol, BRL_PER_TRADE)
-                            order = create_market_order(binance, symbol, 'buy', amount_to_buy)
-                            if order:
-                                positions[symbol]['active'] = True
-                                positions[symbol]['entry_price'] = order['price'] if 'price' in order else get_current_price(binance, symbol)
-                                positions[symbol]['amount'] = order['filled'] if 'filled' in order else amount_to_buy
-                                msg_buy = f"✅ Posição aberta em {symbol} a R$ {positions[symbol]['entry_price']:.2f}"
-                                print(msg_buy)
-                                send_telegram_alert(msg_buy)
-                        else:
-                            msg_error = f"⚠️ Saldo insuficiente para comprar {symbol}. Saldo: R$ {base_balance:.2f}"
-                            print(msg_error)
-                            send_telegram_alert(msg_error)
-            
-            # 2. Lógica de Monitoramento e Saída (Stop Loss e Take Profit)
-            elif positions[symbol]['active']:
-                current_price = get_current_price(binance, symbol)
-                if current_price is None:
-                    continue
-                
-                entry_price = positions[symbol]['entry_price']
-                profit_pct = (current_price - entry_price) / entry_price
-                
-                # Verificar Stop Loss
-                if profit_pct <= -STOP_LOSS_PCT:
-                    msg_sl = f"🛑 STOP LOSS atingido em {symbol}! Perda: {profit_pct*100:.2f}%"
-                    print(msg_sl)
-                    send_telegram_alert(msg_sl)
-                    if TRADING_ENABLED:
-                        create_market_order(binance, symbol, 'sell', positions[symbol]['amount'])
-                    positions[symbol]['active'] = False
-                
-                # Verificar Take Profit
-                elif profit_pct >= TAKE_PROFIT_PCT:
-                    msg_tp = f"🎯 TAKE PROFIT atingido em {symbol}! Lucro: {profit_pct*100:.2f}%"
-                    print(msg_tp)
-                    send_telegram_alert(msg_tp)
-                    if TRADING_ENABLED:
-                        create_market_order(binance, symbol, 'sell', positions[symbol]['amount'])
-                    positions[symbol]['active'] = False
-                
-                # Log de monitoramento opcional
-                # print(f"Monitorando {symbol}: Lucro Atual: {profit_pct*100:.2f}%")
 
-        except Exception as e:
-            print(f"Erro com {symbol}: {e}")
-            
-    time.sleep(60)
+def evaluate_buy_signal(df, signal_mode=SIGNAL_MODE):
+    """
+    Avalia os detectores de entrada (RBR e BoS) conforme `signal_mode`.
+    Retorna `(disparou: bool, motivos: list[str])`.
+    """
+    mode = str(signal_mode or 'ANY').upper()
+    rbr_hit = is_rbr(df)
+    bos_hit = detect_bos(df)
+
+    reasons = []
+    if rbr_hit:
+        reasons.append("RBR")
+    if bos_hit:
+        reasons.append("BoS")
+
+    if mode == 'BOTH':
+        return (rbr_hit and bos_hit), reasons
+    if mode == 'RBR':
+        return rbr_hit, (["RBR"] if rbr_hit else [])
+    if mode == 'BOS':
+        return bos_hit, (["BoS"] if bos_hit else [])
+    return (rbr_hit or bos_hit), reasons
+
+
+def close_position(exchange, positions, symbol, reason, profit_pct, current_price=None, positions_file=POSITIONS_FILE):
+    """
+    Executa a venda de saída (Stop Loss ou Take Profit) e só fecha a posição
+    se a ordem na exchange for confirmada com sucesso (ou em modo paper trading).
+    """
+    position = positions[symbol]
+    is_paper = bool(position.get('paper', False))
+    prefix = "🧪 [PAPER] " if is_paper else ""
+
+    if reason == "STOP_LOSS":
+        msg = f"{prefix}🛑 STOP LOSS atingido em {symbol}! Perda: {profit_pct * 100:.2f}%"
+    else:
+        msg = f"{prefix}🎯 TAKE PROFIT atingido em {symbol}! Lucro: {profit_pct * 100:.2f}%"
+
+    if is_paper and current_price and position.get('amount', 0.0) > 0:
+        exit_value = position['amount'] * current_price * (1.0 - PAPER_FEE_PCT)
+        entry_value = position['amount'] * position['entry_price']
+        pnl_brl = exit_value - entry_value
+        msg += f" (P/L simulado: R$ {pnl_brl:+.2f})"
+
+    logger.info(msg)
+    send_telegram_alert(msg)
+
+    if TRADING_ENABLED and not is_paper:
+        recorded_amount = position['amount']
+        sell_amount = get_sellable_amount(exchange, symbol, recorded_amount)
+        if sell_amount <= 0:
+            err = (
+                f"⚠️ Falha ao fechar {symbol} ({reason}): quantidade vendável indisponível "
+                f"(registrado={recorded_amount}). Posição mantida ativa para nova tentativa."
+            )
+            logger.error(err)
+            send_telegram_alert(err)
+            return False
+
+        sell_order = create_market_order(exchange, symbol, 'sell', sell_amount)
+        if not sell_order:
+            err = (
+                f"⚠️ Ordem de VENDA falhou para {symbol} ({reason}). "
+                "Posição mantida ativa para nova tentativa no próximo ciclo."
+            )
+            logger.error(err)
+            send_telegram_alert(err)
+            return False
+
+    last_candle = position.get('last_signal_candle')
+    positions[symbol] = default_position(last_signal_candle=last_candle)
+    save_positions(positions, filepath=positions_file)
+    logger.info("Posição encerrada e persistida para %s (%s, paper=%s).", symbol, reason, is_paper)
+    return True
+
+
+def process_symbol(exchange, positions, symbol, positions_file=POSITIONS_FILE):
+    """
+    Executa um ciclo de verificação de entrada ou monitoramento de saída para um símbolo.
+    """
+    position = positions[symbol]
+
+    # 1. Lógica de Compra (Se não houver posição aberta para este símbolo)
+    if not position['active']:
+        if symbol not in SYMBOLS:
+            return
+
+        df = get_ohlcv(exchange, symbol)
+        candle_id = get_last_closed_candle_id(df)
+        if candle_id is not None and position.get('last_signal_candle') == candle_id:
+            logger.debug("Vela fechada %s já avaliada com sinal para %s; evitando spam.", candle_id, symbol)
+            return
+
+        matched, reasons = evaluate_buy_signal(df, signal_mode=SIGNAL_MODE)
+        if matched:
+            position['last_signal_candle'] = candle_id
+            save_positions(positions, filepath=positions_file)
+
+            reason_str = " + ".join(reasons)
+            mode_tag = "" if TRADING_ENABLED else (" [PAPER]" if PAPER_TRADING else " [ALERTA]")
+            msg = (
+                f"🔍{mode_tag} Sinal de COMPRA ({reason_str}) em {symbol} ({TIMEFRAME}) "
+                f"- {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+            )
+            logger.info(msg)
+            send_telegram_alert(msg)
+
+            if TRADING_ENABLED:
+                # Verificar saldo na moeda base (BRL)
+                base_balance = get_balance(exchange, BASE_CURRENCY)
+                if base_balance >= BRL_PER_TRADE:
+                    amount_to_buy = calculate_amount(exchange, symbol, BRL_PER_TRADE)
+                    if amount_to_buy <= 0:
+                        logger.warning(
+                            "Compra ignorada para %s: quantidade calculada inválida ou abaixo do mínimo.",
+                            symbol,
+                        )
+                        return
+
+                    order = create_market_order(exchange, symbol, 'buy', amount_to_buy)
+                    if order:
+                        filled_amount = get_executed_amount(order, symbol, fallback_amount=amount_to_buy)
+                        entry_price = get_executed_price(exchange, order, symbol)
+                        if (entry_price is None or entry_price <= 0) and filled_amount > 0:
+                            entry_price = BRL_PER_TRADE / filled_amount
+                            logger.warning(
+                                "Preço executado indisponível na resposta da ordem de %s; estimado em %.2f.",
+                                symbol,
+                                entry_price,
+                            )
+
+                        if entry_price is None or entry_price <= 0 or filled_amount <= 0:
+                            err = (
+                                f"⚠️ Ordem de compra executada em {symbol}, mas dados de preço/quantidade "
+                                f"são inválidos (price={entry_price}, amount={filled_amount}). Verifique na Binance!"
+                            )
+                            logger.error(err)
+                            send_telegram_alert(err)
+                            return
+
+                        positions[symbol] = {
+                            'active': True,
+                            'entry_price': float(entry_price),
+                            'amount': float(filled_amount),
+                            'opened_at': datetime.now().isoformat(timespec='seconds'),
+                            'paper': False,
+                            'last_signal_candle': candle_id,
+                        }
+                        save_positions(positions, filepath=positions_file)
+
+                        msg_buy = (
+                            f"✅ Posição aberta em {symbol} a R$ {entry_price:.2f} "
+                            f"(qtd líquida: {filled_amount:.8f})"
+                        )
+                        logger.info(msg_buy)
+                        send_telegram_alert(msg_buy)
+                else:
+                    msg_error = f"⚠️ Saldo insuficiente para comprar {symbol}. Saldo: R$ {base_balance:.2f}"
+                    logger.warning(msg_error)
+                    send_telegram_alert(msg_error)
+
+            elif PAPER_TRADING:
+                entry_price = get_current_price(exchange, symbol)
+                if (entry_price is None or entry_price <= 0) and df is not None and len(df) >= 2:
+                    entry_price = float(df['close'].iloc[-2])
+
+                if entry_price is None or entry_price <= 0:
+                    logger.warning("[PAPER] Preço indisponível para abrir posição simulada em %s.", symbol)
+                    return
+
+                simulated_amount = (BRL_PER_TRADE / entry_price) * (1.0 - PAPER_FEE_PCT)
+                positions[symbol] = {
+                    'active': True,
+                    'entry_price': float(entry_price),
+                    'amount': float(simulated_amount),
+                    'opened_at': datetime.now().isoformat(timespec='seconds'),
+                    'paper': True,
+                    'last_signal_candle': candle_id,
+                }
+                save_positions(positions, filepath=positions_file)
+
+                msg_paper = (
+                    f"🧪 [PAPER] Posição simulada aberta em {symbol} a R$ {entry_price:.2f} "
+                    f"(qtd líquida: {simulated_amount:.8f})"
+                )
+                logger.info(msg_paper)
+                send_telegram_alert(msg_paper)
+
+    # 2. Lógica de Monitoramento e Saída (Stop Loss e Take Profit)
+    else:
+        entry_price = position.get('entry_price', 0.0)
+        if not entry_price or entry_price <= 0:
+            logger.error("Posição ativa em %s com entry_price inválido (%s); ignorando cálculo de P/L.", symbol, entry_price)
+            return
+
+        current_price = get_current_price(exchange, symbol)
+        if current_price is None:
+            return
+
+        profit_pct = (current_price - entry_price) / entry_price
+        logger.debug(
+            "Monitorando %s (paper=%s): entrada=%.2f, atual=%.2f, P/L=%.2f%%",
+            symbol,
+            position.get('paper', False),
+            entry_price,
+            current_price,
+            profit_pct * 100,
+        )
+
+        # Verificar Stop Loss
+        if profit_pct <= -STOP_LOSS_PCT:
+            close_position(
+                exchange,
+                positions,
+                symbol,
+                "STOP_LOSS",
+                profit_pct,
+                current_price=current_price,
+                positions_file=positions_file,
+            )
+
+        # Verificar Take Profit
+        elif profit_pct >= TAKE_PROFIT_PCT:
+            close_position(
+                exchange,
+                positions,
+                symbol,
+                "TAKE_PROFIT",
+                profit_pct,
+                current_price=current_price,
+                positions_file=positions_file,
+            )
+
+
+def main():
+    setup_logging()
+    import antigravity  # noqa: F401
+
+    binance = create_exchange()
+    positions = load_positions(SYMBOLS, filepath=POSITIONS_FILE)
+
+    mode_desc = "TRADING REAL/TESTNET" if TRADING_ENABLED else ("PAPER TRADING (SIMULAÇÃO)" if PAPER_TRADING else "SOMENTE ALERTAS")
+    logger.info("--- Bottrader Iniciado (Modo %s | %s) ---", BASE_CURRENCY, mode_desc)
+    logger.info("Símbolos: %s | Estratégia: %s", SYMBOLS, SIGNAL_MODE)
+    logger.info("Stop Loss: %.1f%% | Take Profit: %.1f%%", STOP_LOSS_PCT * 100, TAKE_PROFIT_PCT * 100)
+    logger.info("Arquivo de posições: %s", POSITIONS_FILE)
+
+    try:
+        while True:
+            for symbol in list(positions.keys()):
+                try:
+                    process_symbol(binance, positions, symbol, positions_file=POSITIONS_FILE)
+                except Exception as e:
+                    logger.exception("Erro ao processar %s: %s", symbol, e)
+
+            time.sleep(60)
+    except KeyboardInterrupt:
+        logger.info("Bottrader encerrado pelo usuário (KeyboardInterrupt).")
+
+
+if __name__ == "__main__":
+    main()
